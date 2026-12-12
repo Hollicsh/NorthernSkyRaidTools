@@ -116,6 +116,10 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
     elseif e == "PLAYER_ENTERING_WORLD" then
         local IsLogin, IsReload = ...
         C_Timer.After(0.01, function()
+            if not IsLogin and not IsReload and not self.GroupUpdateTimer and self:IsForever() then
+                local tank = self.AuraTrackingState and self.AuraTrackingState.Tank
+                if (tank and tank.active or false) ~= self:ShouldTrackCoTank() then self:InitAuraSystem() end
+            end
             local diff = self:DifficultyCheck({14, 15, 16})
             if not diff then self:HideAllReminders(true) end
             if self.LoadedProfile then
@@ -382,6 +386,7 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         self.GroupUpdateTimer = C_Timer.NewTimer(2, function()
             self.GroupUpdateTimer = nil
             self:InitAuraSystem()
+            self:RefreshRaidAuraSounds()
             if self:DifficultyCheck({14, 15, 16}) then
                 self:RefreshDebuffOverviewContainers()
             end
@@ -420,6 +425,7 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
             self:RefreshDebuffOverviewContainers()
         end
     elseif e == "PLAYER_REGEN_ENABLED" and wowevent then
+        self:RefreshRaidAuraSounds()
         if self.PendingAuraTrackingUpdate then
             self:InitAuraTracking(false, self.PendingAuraTrackingReconfigure)
         end
@@ -462,7 +468,7 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         end
         self:LogTimeline(e, ...)
         local state = C_EncounterTimeline.GetEventState(eventID)
-        if self:Restricted() and self.EncounterID and self.DetectPhaseChange[self.EncounterID] then self.DetectPhaseChange[self.EncounterID](self, e, nil, state) end
+        if self:Restricted() and self.EncounterID and self.DetectPhaseChange[self.EncounterID] then self.DetectPhaseChange[self.EncounterID](self, e, nil, state, eventID) end
         if state == Enum.EncounterTimelineEventState.Canceled then
             self:EventHandler("ENCOUNTER_TIMELINE_EVENT_REMOVED", true, false, eventID)
         end

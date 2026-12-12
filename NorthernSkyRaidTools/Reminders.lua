@@ -41,7 +41,6 @@ local Taunts = {
     [6795] = true, -- Growl
     [355]   = true, -- Taunt
     [62124]  = true, -- Hand of Reckoning
-    [49576] = true, -- Death Grip
 }
 
 local function RestoreWoWEscapeSequences(text)
@@ -1626,7 +1625,7 @@ end
 local RegisterBossCastAlertEvents
 local HandleBossCastAlertStart
 
-function NSI:StartReminders(phase, testrun)
+function NSI:StartReminders(phase, testrun, elapsed)
     if not testrun then self:LogTimeline("NSRT_PHASE", phase) end
     self:FireCallback("NSRT_PHASE", phase, self.EncounterID, testrun)
     self:HideAllReminders()
@@ -1659,10 +1658,17 @@ function NSI:StartReminders(phase, testrun)
     if not self.ProcessedReminder[self.EncounterID] then return end
     if not self.ProcessedReminder[self.EncounterID][phase] then return end
     for i, info in ipairs(self.ProcessedReminder[self.EncounterID][phase]) do
-        local time = math.max(info.time-info.dur, 0)
-        self.ReminderTimer[i] = C_Timer.NewTimer(time, function()
-            self:DisplayReminder(info)
-        end)
+        local remaining = info.time - (elapsed or 0)
+        if not elapsed or remaining > 0 then
+            local reminder = info
+            if elapsed and remaining < info.dur then
+                reminder = CopyReminderInfo(info)
+                reminder.dur = remaining
+            end
+            self.ReminderTimer[i] = C_Timer.NewTimer(math.max(remaining - info.dur, 0), function()
+                self:DisplayReminder(reminder)
+            end)
+        end
     end
     RegisterBossCastAlertEvents(self, self.ProcessedReminder[self.EncounterID][phase])
 end

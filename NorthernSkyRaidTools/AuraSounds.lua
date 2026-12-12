@@ -145,7 +145,6 @@ NSI.AuraSoundCategories = {
         {key = 3541, entries = { -- Keth'rezar, Oblivion's Grasp
             {spellID = 1305273, sound = "Orb"}, -- Writhing Madness
             {spellID = 1305273, sound = "Orb", eventType = "stackGain"}, -- Writhing Madness
-            {spellID = 1308109, sound = "Targeted"}, -- Phantasmal Oblivion
         }},
         {key = 3542, entries = { -- Forgewatcher Eccutus
             {spellID = 1321121, sound = "Targeted"}, -- Targeting Signature (Alignment Blade)
@@ -153,40 +152,46 @@ NSI.AuraSoundCategories = {
             {spellID = 1326795, sound = "Targeted"}, -- Targeting Signature (Alignment Blade)
             {spellID = 1326797, sound = "Targeted"}, -- Targeting Signature (Alignment Blade)
             {spellID = 1323845, sound = "Beam"}, -- Energy Beam
-            {spellID = 1323845, sound = "Beam", eventType = "stackGain", throttleSeconds = 5}, -- Energy Beam
         }},
         {key = 3543, entries = { -- Vixilath
+            {spellID = 1307527, sound = "Taunt", unit = "cotank"}, -- Umbral Formation
             {spellID = 1307527, sound = "Pillar"}, -- Umbral Formation
             {spellID = 1324208, sound = "Pillar"}, -- Unstable Energy
             {spellID = 1324212, sound = "Pillar"}, -- Unstable Energy
             {spellID = 1324214, sound = "Pillar"}, -- Unstable Energy
             {spellID = 1324218, sound = "Pillar"}, -- Unstable Energy
+            {spellID = 1308158, sound = "Soak", unit = "raid"}, -- Cosmic Collision
             {spellID = 1308158, sound = "Targeted"}, -- Cosmic Collision
+            {spellID = 1308611, sound = "Boss Buffed", unit = "boss1"}, -- Aegisguard Canister
             {spellID = 1308611, sound = "Safe"}, -- Aegisguard Canister
         }},
         {key = 3545, entries = { -- Gemellus Prime
+            {spellID = 1315808, sound = "Taunt", unit = "cotank"}, -- Galactic Blast
             {spellID = 1315863, sound = "Spread"}, -- Psychic Sear
             {spellID = 1327119, sound = "Large"}, -- Hunger: Star (Large)
-            {spellID = 1327159, sound = "Solo"}, -- Hunger: Entropy (No Star)
+            {spellID = 1327159, sound = "No Star"}, -- Hunger: Entropy
             {spellID = 1327136, sound = "Small"}, -- Hunger: Mote (Small)
         }},
         {key = 3544, entries = { -- The Oracle
             {spellID = 1326654, sound = "Fixate"}, -- Ravenous Shade
-            {spellID = 1326658, sound = "Fixate"}, -- Fixate
+            {spellID = 1326658, sound = "Fixate", throttleSeconds = 3}, -- Fixate
             {spellID = 1317908, sound = "Targeted"}, -- Devour Soul
             {spellID = 1317910, sound = "Targeted"}, -- Devour Soul
             {spellID = 1317648, sound = "Targeted"}, -- Devour Soul
             {spellID = 1317861, sound = "Targeted"}, -- Devour Soul
-            {spellID = 1335119, sound = "RunOut"}, -- Umbral Collapse
+            {spellID = 1335119, sound = "empty"}, -- Umbral Collapse
         }},
         {key = 3546, entries = { -- Echo of Archaedas
             {spellID = 1321541, sound = "Spread"}, -- Lockdown
+            {spellID = 1335603, sound = "Spread"}, -- Umbral Grasp
             {spellID = 1325254, sound = "Spread"}, -- Dark Lightning
             {spellID = 1330866, sound = "DropStar"}, -- Darkened Cosmos
             {spellID = 1321860, sound = "Targeted"}, -- Forging Strike
             {spellID = 1323435, sound = "Targeted"}, -- Eclipsed Verdict
             {spellID = 1326106, sound = "Go Light", eventType = "removed"}, -- Unauthorized Access
             {spellID = 1326854, sound = "Fixate"}, -- Containment
+            {spellID = 1324619, sound = "Done", eventType = "removed"}, -- Mainframe Component
+            {spellID = 1324619, sound = "Collect"}, -- Mainframe Component
         }},
         {key = 3547, entries = { -- Xal'atath
         }},
@@ -439,10 +444,13 @@ function NSI:ResolveAuraSoundUnits(unit)
         local count = multiUnitCounts[lower]
         if count then
             local units = {}
+            local playerRaidIndex = lower == "raid" and (UnitInRaid("player") or 0)
             for index = 1, count do
-                units[index] = lower .. index
+                if index ~= playerRaidIndex then
+                    units[#units + 1] = lower .. index
+                end
             end
-            return units
+            return units, playerRaidIndex
         end
     end
 
@@ -450,15 +458,23 @@ function NSI:ResolveAuraSoundUnits(unit)
     return resolvedUnit and {resolvedUnit}
 end
 
+local RemovedAuraSoundKeys = {}
 local function BuildAuraSoundDefaultList(categoryType)
     local list = {}
     for _, category in ipairs(NSI.AuraSoundCategories[categoryType] or {}) do
+        local visibleEntries = {}
         for _, entry in ipairs(category.entries or {}) do
+            -- The default list keeps removal markers so old registrations can be cleared.
+            if type(entry) ~= "table" or entry.sound ~= "empty" then
+                visibleEntries[#visibleEntries + 1] = entry
+            end
             if type(entry) == "table" and entry.spellID then
                 local eventType = entry.eventType or "applied"
                 local unit = entry.unit or "player"
+                local key = entry.key or NSI:GetAuraSoundKey(entry.spellID, unit, eventType)
+                if entry.sound == "empty" then RemovedAuraSoundKeys[key] = true end
                 list[#list + 1] = {
-                    key = entry.key or NSI:GetAuraSoundKey(entry.spellID, unit, eventType),
+                    key = key,
                     spellID = entry.spellID,
                     unit = unit,
                     eventType = eventType,
@@ -467,6 +483,7 @@ local function BuildAuraSoundDefaultList(categoryType)
                 }
             end
         end
+        category.entries = visibleEntries
     end
     return list
 end
@@ -475,10 +492,12 @@ local SoundListRaid = BuildAuraSoundDefaultList("Raid")
 local SoundListMPlus = BuildAuraSoundDefaultList("Dungeons")
 local AuraSoundDefaultBySpellID = {}
 for _, info in ipairs(SoundListRaid) do
-    AuraSoundDefaultBySpellID[info.spellID] = info.sound
+    if not RemovedAuraSoundKeys[info.key] then
+        AuraSoundDefaultBySpellID[info.spellID] = info.sound
+    end
 end
 for _, info in ipairs(SoundListMPlus) do
-    if AuraSoundDefaultBySpellID[info.spellID] == nil then
+    if not RemovedAuraSoundKeys[info.key] and AuraSoundDefaultBySpellID[info.spellID] == nil then
         AuraSoundDefaultBySpellID[info.spellID] = info.sound
     end
 end
@@ -529,6 +548,7 @@ function NSI:ClearRegisteredAuraSounds()
         RemoveRegisteredAuraSound(soundID)
     end
     self.AuraSoundIDs = {}
+    self.AuraSoundPlayerRaidIndex = nil
 end
 
 function NSI:RebuildAuraSounds(updateDefaults)
@@ -539,7 +559,9 @@ function NSI:RebuildAuraSounds(updateDefaults)
         self:ApplyDefaultAuraSounds(false, true, NSRT.AuraSounds.UseDefaultDungeonAuraSounds)
     end
     for key, info in pairs(NSRT.AuraSounds) do
-        if type(info) == "table" then
+        if RemovedAuraSoundKeys[key] then
+            NSRT.AuraSounds[key] = nil
+        elseif type(info) == "table" then
             if info.throttleSeconds ~= nil then
                 local throttleSeconds = tonumber(info.throttleSeconds)
                 if throttleSeconds and throttleSeconds >= 0 then
@@ -553,11 +575,24 @@ function NSI:RebuildAuraSounds(updateDefaults)
     end
 end
 
+function NSI:RefreshRaidAuraSounds()
+    if not self.AuraSoundPlayerRaidIndex or self:Restricted() then return end
+    local playerRaidIndex = UnitInRaid("player") or 0
+    if playerRaidIndex == self.AuraSoundPlayerRaidIndex then return end
+
+    self.AuraSoundPlayerRaidIndex = playerRaidIndex
+    for key, info in pairs(NSRT.AuraSounds) do
+        if type(info) == "table" and info.sound and type(info.unit) == "string" and strlower(strtrim(info.unit)) == "raid" then
+            self:AddAuraSound(info.spellID, info.sound, key, info.unit, info.eventType, info.throttleSeconds)
+        end
+    end
+end
+
 function NSI:AddAuraSound(spellID, sound, entryKey, unit, eventType, throttleSeconds)
     spellID = tonumber(spellID)
     if not spellID then return end
     if self:Restricted() then return end
-    local units = self:ResolveAuraSoundUnits(unit)
+    local units, playerRaidIndex = self:ResolveAuraSoundUnits(unit)
     if not eventType or eventType == "" then eventType = "applied" end
 
     if not self.AuraSoundIDs then self.AuraSoundIDs = {} end
@@ -570,6 +605,7 @@ function NSI:AddAuraSound(spellID, sound, entryKey, unit, eventType, throttleSec
     if not sound then return end -- essentially calling the function without a soundpath removes the sound (when user removes it in the UI)
     local soundPath = GetSoundPath(sound)
     if soundPath and soundPath ~= 1 then
+        if playerRaidIndex then self.AuraSoundPlayerRaidIndex = playerRaidIndex end
         local trigger = AuraSoundEventTriggers[eventType] or AuraSoundEventTriggers.applied
         throttleSeconds = tonumber(throttleSeconds)
         if not throttleSeconds or throttleSeconds < 0 then throttleSeconds = 1 end
@@ -602,15 +638,13 @@ function NSI:ApplyDefaultAuraSounds(changed, mplus, enabled) -- only registers/u
         local spellID = defaultInfo.spellID
         local sound = defaultInfo.sound
         local curSound = NSRT.AuraSounds[defaultInfo.key]
-        if (not curSound) or (not curSound.edited) then -- only add default sound if user hasn't edited it prior
-            if sound == "empty" then -- if sound is "empty" in the table I have marked it to be removed to clean up the table from old content
-                NSRT.AuraSounds[defaultInfo.key] = nil
-                if changed then self:AddAuraSound(spellID, nil, defaultInfo.key, defaultInfo.unit, defaultInfo.eventType) end
-            elseif spellID then
-                local appliedSound = enabled and ("|cFF4BAAC8"..sound.."|r") or nil
-                NSRT.AuraSounds[defaultInfo.key] = {spellID = spellID, unit = defaultInfo.unit or "player", eventType = defaultInfo.eventType or "applied", sound = appliedSound, throttleSeconds = defaultInfo.throttleSeconds, edited = false}
-                if changed then self:AddAuraSound(spellID, appliedSound, defaultInfo.key, defaultInfo.unit, defaultInfo.eventType, defaultInfo.throttleSeconds) end
-            end
+        if RemovedAuraSoundKeys[defaultInfo.key] then
+            NSRT.AuraSounds[defaultInfo.key] = nil
+            if changed then self:AddAuraSound(spellID, nil, defaultInfo.key, defaultInfo.unit, defaultInfo.eventType) end
+        elseif spellID and (not curSound or not curSound.edited) then
+            local appliedSound = enabled and ("|cFF4BAAC8"..sound.."|r") or nil
+            NSRT.AuraSounds[defaultInfo.key] = {spellID = spellID, unit = defaultInfo.unit or "player", eventType = defaultInfo.eventType or "applied", sound = appliedSound, throttleSeconds = defaultInfo.throttleSeconds, edited = false}
+            if changed then self:AddAuraSound(spellID, appliedSound, defaultInfo.key, defaultInfo.unit, defaultInfo.eventType, defaultInfo.throttleSeconds) end
         end
     end
 end
@@ -718,7 +752,7 @@ function NSI:ExportAuraSoundCategories(categoryType, categoryKeys, group)
         end
     end
     for key, info in pairs(NSRT.AuraSounds) do
-        if type(info) == "table" and info.spellID and info.categoryType == categoryType
+        if not RemovedAuraSoundKeys[key] and type(info) == "table" and info.spellID and info.categoryType == categoryType
             and includedCategories[info.categoryKey] and not includedSounds[key]
         then
             export.sounds[#export.sounds + 1] = {key = key, info = CopyTable(info)}
@@ -787,7 +821,7 @@ function NSI:ImportAuraSoundString(text)
 
     local imported = 0
     for _, entry in ipairs(import.sounds) do
-        if type(entry) == "table" and type(entry.key) == "string" and type(entry.info) == "table"
+        if type(entry) == "table" and type(entry.key) == "string" and not RemovedAuraSoundKeys[entry.key] and type(entry.info) == "table"
             and tonumber(entry.info.spellID) and categoryKeys[entry.info.categoryKey]
         then
             NSRT.AuraSounds[entry.key] = CopyTable(entry.info)
