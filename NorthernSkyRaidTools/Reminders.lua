@@ -264,6 +264,9 @@ function NSI:ProcessReminder()
                     encID = tonumber(encID)
                     firstline = true
                 end
+            elseif line:match("^Name:[^;]+") then
+                encID = 0
+                firstline = true
             end
             local tag = line:match("tag:([^;]+)")
             local DisplayType = line:match("DisplayType:([^;]+)")
@@ -1931,8 +1934,8 @@ function NSI:HandlePrePullReminders(event, timerType, timeRemaining)
         for reminderIndex, reminder in ipairs(self.PrePullReminders[pullEncounterID] or {}) do
             SchedulePrePullReminder(reminder, reminder.time)
         end
-        local difficulty = self:DifficultyCheck({14, 15, 16, 220})
-        local diffTable = difficulty and NSRT.EncounterAlerts[pullEncounterID] and NSRT.EncounterAlerts[pullEncounterID][difficulty]
+        local difficulty = self:GetEncounterDifficulty(pullEncounterID)
+        local diffTable = difficulty and self:GetEncounterAlertsForDifficulty(pullEncounterID, self.ForeverEncounterAlertDifficulty or difficulty)
         for alertKey, alert in pairs(diffTable or {}) do
             if type(alert) == "table" and alert.enabled and self:EvaluateLoad(alert, nil, nil, pullEncounterID) then
                 if alert.phaseTimers then
@@ -2243,6 +2246,11 @@ function NSI:LoadPersReminder(encID)
 end
 
 function NSI:GetEncounterIDFromCurrentZone()
+    if self.PrePullInstanceEncounters then
+        local instanceID = select(8, GetInstanceInfo())
+        local encounterID = self.PrePullInstanceEncounters[instanceID]
+        if encounterID then return encounterID end
+    end
     local currentArea = GetMinimapZoneText()
     for zoneID, encounterID in pairs(self.PrePullEncounterZones) do
         if C_Map.GetAreaInfo(zoneID) == currentArea then return encounterID end
@@ -2387,7 +2395,7 @@ function NSI:ImportFullReminderString(str, personal, IsUpdate, name)
         str = str..'\n'
     end
     for line in str:gmatch('([^\n]*)\n') do
-        if line:find("EncounterID:") then
+        if line:find("EncounterID:") or line:match("^Name:[^;]+") then
             if values ~= "" then -- meaning we reached a new boss line as the previous one has values already
                 self:ImportReminder(name, values, false, personal, IsUpdate, diff)
                 values = ""
@@ -2779,10 +2787,8 @@ end
 -- Iterates NSRT.EncounterAlerts[encID][id] and fires all enabled ReloeReminder alerts.
 -- loadConditions role filtering is handled at display time, not here.
 function NSI:FireEncounterAlerts(encID, id)
-    if not NSRT.EncounterAlerts or not NSRT.EncounterAlerts[encID] then return end
-    local diffTable = NSRT.EncounterAlerts[encID][id]
+    local diffTable = self:GetEncounterAlertsForDifficulty(encID, id)
     if not diffTable then return end
-    local now = GetTime()
     for _, entry in pairs(diffTable) do
         if type(entry) == "table" and entry.enabled and not entry.isSpecialDisplay then
             entry.IsAlert = true
@@ -2918,7 +2924,7 @@ function NSI:UpdateNoteFrame(Name, SettingsTable, text)
             self[Name].CountdownDisplayedText = nil
         end
         if not self[Name.."Mover"].IsActiveFlash then self[Name.."Mover"].Border:SetBackdropColor(unpack(SettingsTable.BGcolor)) end
-        if self:DifficultyCheck({14, 15, 16}) or NSRT.ReminderSettings.ShowOutsideOfRaid then
+        if self:GetRaidDifficulty() or NSRT.ReminderSettings.ShowOutsideOfRaid then
             self[Name]:Show()
         else
             self[Name]:Hide()
@@ -3018,7 +3024,7 @@ function NSI:EvaluateLoad(info, ignoreEncounter, ignoreDifficulty, encounterID)
     local cond = info.loadConditions
     if not cond then return true end
     if not ignoreDifficulty and cond.Difficulties and next(cond.Difficulties) then
-        local difficultyID = self:DifficultyCheck({14, 15, 16})
+        local difficultyID = self:GetRaidDifficulty()
         if not difficultyID or not (cond.Difficulties[difficultyID] or cond.Difficulties[tostring(difficultyID)]) then return false end
     end
     if not ignoreEncounter and cond.EncounterIDs and next(cond.EncounterIDs) then

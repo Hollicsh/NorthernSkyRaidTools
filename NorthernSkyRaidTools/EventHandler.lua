@@ -1,6 +1,8 @@
 local _, NSI = ... -- Internal namespace
 local f = NSI.NSRTFrame
 local debugLogFrame = CreateFrame("Frame")
+local PendingGroupRosterUpdate = false
+local IsForever = NSI:IsForever()
 f:RegisterEvent("ENCOUNTER_START")
 f:RegisterEvent("ENCOUNTER_END")
 f:RegisterEvent("READY_CHECK")
@@ -16,6 +18,7 @@ f:RegisterEvent("ENCOUNTER_TIMELINE_EVENT_STATE_CHANGED")
 f:RegisterEvent("START_PLAYER_COUNTDOWN")
 f:RegisterEvent("CANCEL_PLAYER_COUNTDOWN")
 f:RegisterEvent("GROUP_ROSTER_UPDATE")
+f:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 f:RegisterEvent("PLAYER_ENTERING_WORLD")
 f:RegisterEvent("PLAYER_LOGOUT")
 f:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -116,12 +119,11 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
     elseif e == "PLAYER_ENTERING_WORLD" then
         local IsLogin, IsReload = ...
         C_Timer.After(0.01, function()
-            if not IsLogin and not IsReload and not self.GroupUpdateTimer and self:IsForever() then
+            if not IsLogin and not IsReload and not PendingGroupRosterUpdate and self:IsForever() then
                 local tank = self.AuraTrackingState and self.AuraTrackingState.Tank
                 if (tank and tank.active or false) ~= self:ShouldTrackCoTank() then self:InitAuraSystem() end
             end
-            local diff = self:DifficultyCheck({14, 15, 16})
-            if not diff then self:HideAllReminders(true) end
+            if not self:GetRaidDifficulty() then self:HideAllReminders(true) end
             if self.LoadedProfile then
                 self:UpdateNoteFrame("ReminderFrame", NSRT.ReminderSettings.ReminderFrame, "skip")
                 self:UpdateNoteFrame("PersonalReminderFrame", NSRT.ReminderSettings.PersonalReminderFrame, "skip")
@@ -135,10 +137,11 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         self:HideReadyCheckConsumables()
     elseif e == "ENCOUNTER_START" and wowevent then
         local encounterID, encounterName, eventDifficultyID, groupSize = ...
-        local diff = self:DifficultyCheck({14, 15, 16, 220})
+        local diff = self:GetEncounterDifficulty(encounterID, eventDifficultyID)
         if internal then diff = 16 end
         if not internal then self:LogTimeline(e, ...) end
-        if not diff then return end -- everything else is enabled in lfr, normal, heroic, mythic and story mode because people like to test in there.
+        if not diff then return end
+        local alertDifficulty = self.ForeverEncounterAlertDifficulty or diff
         if self.NSUI then self:StopAllPreviews() end
         self.NSRTFrame.generic_display:Hide()
         self.EncounterID = encounterID
@@ -169,12 +172,14 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         self.RemovedTimelines = {}
         self.CustomEvents = self.CustomEvents or {}
         self.DefaultAlertID = 10000
-        if self.AddAssignments[self.EncounterID] then self.AddAssignments[self.EncounterID](self) end
-        if self.EncounterAlertStart[self.EncounterID] then self.EncounterAlertStart[self.EncounterID](self) end
-        self:FireEncounterAlerts(self.EncounterID, diff)
-        self:StartPaceComparison(self.EncounterID, diff)
+        if not IsForever then
+            if self.AddAssignments[self.EncounterID] then self.AddAssignments[self.EncounterID](self) end
+            if self.EncounterAlertStart[self.EncounterID] then self.EncounterAlertStart[self.EncounterID](self) end
+        end
+        self:FireEncounterAlerts(encounterID, alertDifficulty)
+        if not IsForever then self:StartPaceComparison(encounterID, diff) end
         self.EncounterAlertHookEncounterID = encounterID
-        self.EncounterAlertHookDifficulty = diff
+        self.EncounterAlertHookDifficulty = alertDifficulty
         self.EncounterAlertHookPhase = self.Phase
         self:StartReminders(self.Phase)
         if NSRT.ReminderSettings.NoteCountdown then
@@ -193,11 +198,11 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
                 end
             end
         end
-        self:RunEncounterAlertHooks("onEncounterStart", encounterID, diff, encounterID, encounterName, eventDifficultyID, groupSize)
+        self:RunEncounterAlertHooks("onEncounterStart", encounterID, alertDifficulty, encounterID, encounterName, eventDifficultyID, groupSize)
     elseif e == "ENCOUNTER_END" and wowevent then
         self:LogTimeline(e, ...)
         local encID, encounterName, eventDifficultyID, groupSize, success = ...
-        local diff = self:DifficultyCheck({14, 15, 16, 220})
+        local diff = self:GetEncounterDifficulty(encID, eventDifficultyID)
         if internal then diff = 16 end
         self.CustomEvents = {}
         self.PrePullTimerEndTime = nil
@@ -208,9 +213,10 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
             if self.EncounterAlertEnvironments then self.EncounterAlertEnvironments[encID] = nil end
             return
         end
-        self:RunEncounterAlertHooks("onEncounterEnd", encID, diff, encID, encounterName, eventDifficultyID, groupSize, success)
+        local alertDifficulty = self.ForeverEncounterAlertDifficulty or diff
+        self:RunEncounterAlertHooks("onEncounterEnd", encID, alertDifficulty, encID, encounterName, eventDifficultyID, groupSize, success)
         self:EncounterRegister(nil, nil, nil, nil, true)
-        self:StopPaceComparison()
+        if not IsForever then self:StopPaceComparison() end
         self:HideAllReminders(true)
         self:InitAuraSystem()
         self.AuraGlowManualState = {}
@@ -260,7 +266,11 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         end
     elseif e == "READY_CHECK" and wowevent then
         local initiator = ...
-        if self:DifficultyCheck({14, 15, 16, 23}) then
+        local raidDifficulty = self:GetRaidDifficulty()
+        if raidDifficulty and IsForever then
+            self:RefreshRaidAuraSounds()
+            self:LoadPersReminder(self:GetEncounterIDFromCurrentZone())
+        elseif raidDifficulty or self:DifficultyCheck({23}) then
             self:LoadPersReminder(self:GetEncounterIDFromCurrentZone())
             if NSRT.ReadyCheckSettings.ConsumablesDisplay then
                 self:ShowReadyCheckConsumables(initiator)
@@ -288,7 +298,7 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         end
     elseif e == "NSI_REM_SHARE"  and internal then
         local unit, reminderstring, assigntable, skipcheck = ...
-        if (UnitIsGroupLeader(unit) or (UnitIsGroupAssistant(unit) and skipcheck)) and (self:DifficultyCheck({14, 15, 16}) or skipcheck) then -- skipcheck allows manually sent reminders to bypass difficulty checks
+        if (UnitIsGroupLeader(unit) or (UnitIsGroupAssistant(unit) and skipcheck)) and (self:GetRaidDifficulty() or skipcheck) then -- skipcheck allows manually sent reminders to bypass difficulty checks
             if reminderstring and type(reminderstring) == "string" and reminderstring ~= "" and ((not NSRT.ReminderSettings.OnlyReceiveGuild) or self:IsInSameGuild(unit)) then
                 self.Reminder = reminderstring
                 NSRT.StoredSharedReminder = reminderstring
@@ -303,7 +313,7 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
     elseif e == "NSI_READY_CHECK" and internal then
         self:InitAuraSystem()
         self:RebuildAuraSounds()
-        if self:DifficultyCheck({14, 15, 16}) then
+        if self:GetRaidDifficulty() then
             self:CacheUnitFrames()
             self:RefreshDebuffOverviewContainers()
         end
@@ -380,20 +390,27 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         if UnitExists(unit) and UnitIsUnit("player", unit) then return end -- don't add new nickname if it's yourself because already adding it to the database when you edit it
         if requestback and (UnitInRaid(unit) or UnitInParty(unit)) then self:SendNickName(channel, false) end -- send nickname back to the person who requested it
         self:NewNickName(unit, nickname, name, realm, channel)
-    elseif e == "GROUP_ROSTER_UPDATE" and wowevent then
-        if self.ArrangeGroups then self:ArrangeGroups() end
+    elseif (e == "GROUP_ROSTER_UPDATE" or e == "PLAYER_ROLES_ASSIGNED") and wowevent then
+        local rosterChanged = e == "GROUP_ROSTER_UPDATE"
+        if rosterChanged then
+            PendingGroupRosterUpdate = true
+            if self.ArrangeGroups then self:ArrangeGroups() end
+        end
         if self.GroupUpdateTimer then self.GroupUpdateTimer:Cancel() end
         self.GroupUpdateTimer = C_Timer.NewTimer(2, function()
             self.GroupUpdateTimer = nil
-            self:InitAuraSystem()
+            local updateRoster = PendingGroupRosterUpdate
+            PendingGroupRosterUpdate = false
+            if updateRoster then self:InitAuraSystem() end
             self:RefreshRaidAuraSounds()
-            if self:DifficultyCheck({14, 15, 16}) then
+            if not updateRoster then return end
+            if self:GetRaidDifficulty() then
                 self:RefreshDebuffOverviewContainers()
             end
             self:CacheUnitFrames()
             if self.UpdateRaidBuffFrame then self:UpdateRaidBuffFrame() end
         end)
-        if self:Restricted() then return end
+        if not rosterChanged or self:Restricted() then return end
         if self.InviteInProgress and self.InviteList then
             if not UnitInRaid("player") then
                 C_PartyInfo.ConvertToRaid()
@@ -411,6 +428,7 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
             self:RequestBreakTimerSync()
         end
         if (restrictionType == Enum.AddOnRestrictionType.Combat or restrictionType == Enum.AddOnRestrictionType.Encounter) and restrictionState == Enum.AddOnRestrictionState.Inactive then
+            self:RefreshRaidAuraSounds()
             if self.PendingAuraTrackingUpdate then
                 self:InitAuraTracking(false, self.PendingAuraTrackingReconfigure)
             end
@@ -443,8 +461,9 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         self.AuraGlowLoadCache = nil
         self:InitAuraGlows()
     elseif e == "ENCOUNTER_TIMELINE_EVENT_ADDED" and wowevent then
-        if not self:DifficultyCheck({8, 14, 15, 16}) then return end
+        if not self:GetTimelineDifficulty() then return end
         local info = ...
+        if issecretvalue(info) or hasanysecretvalues(info.source, info.id) then return end
         if info.source ~= Enum.EncounterTimelineEventSource.Encounter then
             self.CustomEvents = self.CustomEvents or {}
             self.CustomEvents[info.id] = true
@@ -453,8 +472,9 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         self:LogTimeline(e, ...)
         if self:Restricted() and self.EncounterID and self.DetectPhaseChange[self.EncounterID] then self.DetectPhaseChange[self.EncounterID](self, e, info) end
     elseif e == "ENCOUNTER_TIMELINE_EVENT_REMOVED" and wowevent then
-        if not self:DifficultyCheck({8, 14, 15, 16}) then return end
+        if not self:GetTimelineDifficulty() then return end
         local eventID = ...
+        if issecretvalue(eventID) then return end
         if self.CustomEvents and self.CustomEvents[eventID] then
             return
         end
@@ -462,12 +482,13 @@ function NSI:EventHandler(e, wowevent, internal, ...) -- internal checks whether
         if self:Restricted() and self.EncounterID and self.DetectPhaseChange[self.EncounterID] then self.DetectPhaseChange[self.EncounterID](self, e, info) end
     elseif e == "ENCOUNTER_TIMELINE_EVENT_STATE_CHANGED" and wowevent then
         local eventID = ...
-        if not self:DifficultyCheck({8, 14, 15, 16}) then return end
+        if issecretvalue(eventID) or not self:GetTimelineDifficulty() then return end
         if self.CustomEvents and self.CustomEvents[eventID] then
             return
         end
         self:LogTimeline(e, ...)
         local state = C_EncounterTimeline.GetEventState(eventID)
+        if issecretvalue(state) then return end
         if self:Restricted() and self.EncounterID and self.DetectPhaseChange[self.EncounterID] then self.DetectPhaseChange[self.EncounterID](self, e, nil, state, eventID) end
         if state == Enum.EncounterTimelineEventState.Canceled then
             self:EventHandler("ENCOUNTER_TIMELINE_EVENT_REMOVED", true, false, eventID)
